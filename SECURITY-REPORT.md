@@ -1,0 +1,84 @@
+# Securityrapport – pentest 19-12-2026 03:38 (Europe/Brussels)
+**Type run:** volledig (nachtelijke run)
+**Repository:** `yannickgijbelsdev/Redirect_Kerst_StudioWonderland` (publiek) – gescand op commit `af2f19beaaf59453bc1d8267ed7282148d5f628e`
+**Branch met fixes:** `security/pentest-2026-12-19-0338`
+
+**Bijgewerkt:** 23-12-2026 03:38 (volledige run) – `main` ongewijzigd sinds de vorige run (commit `af2f19b`). Opnieuw gescand met gitleaks (0 treffers) en pip-audit (zelfde 22 adviezen in 4 pakketten). Nieuw: bevinding 7 (Info, build-tooling). Geen nieuwe code-fixes. De samenvattingstabel hieronder telt de bevindingen van vóór deze update.
+
+**Bijgewerkt:** 24-12-2026 03:38 (volledige run) – `main` ongewijzigd sinds de vorige run (commit `af2f19b`). Opnieuw gescand met gitleaks (werkboom en volledige historie, geen nieuwe geheimen), pip-audit (zelfde adviezen als vorige run) en een audit van de frontend via een tijdelijke lockfile. Nieuw: bevinding 8 (Laag, axios), opgelost in deze branch. De samenvattingstabel hieronder telt de bevindingen van vóór deze update.
+
+## Samenvatting
+| Ernst | Aantal | Opgelost in deze branch |
+|---|---|---|
+| Kritiek | 0 | 0 |
+| Hoog | 0 | 0 |
+| Middel | 0 | 0 |
+| Laag | 4 | 2 |
+| Info | 2 | 0 |
+
+Geen gelekte secrets: gitleaks (volledige historie) vond niets, en een eigen zoektocht naar wachtwoorden, MongoDB-URL's met inloggegevens, JWT-secrets, standaard admin-accounts en ooit gecommitte `.env`-bestanden ook niet. De enige sleutel in de code is een PostHog-projectsleutel (`phc_Dbs…sceP`) van Emergent; zo'n sleutel is publiek per ontwerp en geen geheim.
+
+## Bevindingen
+
+### 1. [Info] Geen open redirect – gecontroleerd
+- **Bestand:** `frontend/src/App.js` regel 4–9, `frontend/public/index.html` regel 7 en 26
+- **Wat is het risico?** Geen. Het doel van de doorverwijzing is vast in de code gezet (`https://studiowonderland.eu/hethuisvandekerstman`), zowel in de JavaScript-redirect als in de `<meta http-equiv="refresh">` en de `<noscript>`-link. Er wordt niets uit de URL, querystring of hash gelezen, en de backend heeft geen redirect-endpoint. Een aanvaller kan het doel dus niet kiezen.
+- **Fix:** geen nodig.
+
+### 2. [Laag] Scripts van derden op de productiepagina kunnen de redirect beïnvloeden en bezoekers volgen – AANBEVELING
+- **Bestand:** `frontend/public/index.html` regel 24 (`https://assets.emergent.sh/scripts/emergent-main.js`) en regel 40–110 (PostHog met `session_recording`, `api_host: https://ap.emergent.sh`)
+- **Wat is het risico?** Elke bezoeker laadt eerst een script van Emergent en de PostHog-tracker van Emergent (met sessie-opname), zonder cookiebanner. Wie het Emergent-script beheert of overneemt, kan het doel van de redirect veranderen of code uitvoeren op dit domein. Daarnaast worden bezoekersgegevens naar een derde partij gestuurd zonder toestemming (AVG).
+- **Hoe zou een aanvaller dit gebruiken (concept):** bij een gecompromitteerd extern script stuurt de pagina bezoekers naar een phishingsite in plaats van naar Studio Wonderland.
+- **Fix (aanbevolen):** beide scripts weghalen uit `public/index.html` voor de productiebuild, of de redirect als echte 301 op de webserver/DNS-host zetten (dan is er geen HTML-pagina meer nodig). Niet automatisch gedaan omdat de Emergent-preview deze scripts mogelijk nodig heeft.
+
+### 3. [Laag] Open template-endpoint `/api/status` schrijft zonder login naar MongoDB – AANBEVELING
+- **Bestand:** `backend/server.py` regel 45–67
+- **Wat is het risico?** Het standaard Emergent-template laat iedereen via `POST /api/status` documenten in MongoDB schrijven en via `GET /api/status` tot 1000 documenten lezen. De redirectpagina gebruikt de backend helemaal niet.
+- **Hoe zou een aanvaller dit gebruiken (concept):** massaal POST-verzoeken om de database te vullen.
+- **Fix (aanbevolen):** de backend niet deployen of de endpoints verwijderen. Niet automatisch gedaan omdat het een functionele wijziging aan de API is.
+
+### 4. [Laag] CORS stond credentials toe met standaard origin `*` – OPGELOST
+- **Bestand:** `backend/server.py` regel 72–79
+- **Wat is het risico?** Zonder `CORS_ORIGINS` weerkaatst Starlette elke origin samen met `Access-Control-Allow-Credentials: true`. Er is geen login, dus de impact is klein.
+- **Hoe zou een aanvaller dit gebruiken (concept):** als er later een endpoint met cookies bijkomt, kan een kwaadaardige site die antwoorden uitlezen.
+- **Fix:** `allow_credentials=False`.
+
+### 5. [Laag] Kwetsbare frontend-bibliotheken (axios, react-router, follow-redirects en build-tooling) – OPGELOST
+- **Bestand:** `frontend/package.json` regel 35 (`axios`), 53 (`react-router-dom`), 95 (`postcss`) en de `resolutions` (regel 98–141)
+- **Wat is het risico?** axios 1.18.0 heeft 12 adviezen (prototype pollution, header-injectie, ReDoS; opgelost in 1.20.0). react-router 7.15 heeft o.a. een open redirect via een backslash in `<Link>`/`useNavigate` en een XSS in een meta-refresh (opgelost in ≤ 7.18.5). Deze app gebruikt de router en axios niet echt, maar ze zitten wel in `package.json`. De resoluties voor shell-quote, js-yaml, postcss, fast-uri en qs (build-tooling) waren ook kwetsbare versies.
+- **Hoe zou een aanvaller dit gebruiken (concept):** in deze app is er geen echt aanvalspad, omdat de code deze functies niet aanroept. Het risico ontstaat pas als er later code bijkomt die ze gebruikt.
+- **Fix:** axios → 1.20.0, react-router(-dom) → 7.18.7, follow-redirects → 1.16.3, en de build-resoluties gelijkgetrokken met de nieuwere versies van het template (shell-quote 1.11.0, js-yaml 4.3.2/3.15.2, postcss 8.5.28, fast-uri 3.1.8, qs 6.16.0, svgo 2.8.4). Alles minor/patch en ouder dan twee weken. De build slaagt.
+
+### 6. [Info] Overige meldingen in build-tooling en Python-pakketten – AANBEVELING
+- **Bestand:** `frontend/package.json` (`react-scripts` 5.0.1, `zod` 3.24.4), `backend/requirements.txt` (`pymongo==4.6.3`, `fastapi==0.110.1` → starlette 0.37.2, `python-jose`, `ecdsa`)
+- **Wat is het risico?** npm audit: na de fix nog 56 meldingen (voor de fix 161), bijna allemaal in `react-scripts`/webpack-devserver, die alleen tijdens het bouwen draaien. pip-audit: 22 adviezen in 4 pakketten (pymongo 4.6.3 heeft 5 adviezen, opgelost in 4.18.3; starlette 14). `emergentintegrations` staat niet op PyPI en kon niet gecontroleerd worden.
+- **Fix (aanbevolen):** voor een pure redirectpagina is de hele React/FastAPI-stack overbodig. Een statische `index.html` of een 301 op de server is veiliger en heeft geen dependencies. Als de stack blijft: pymongo → 4.18.3 (en motor mee), fastapi upgraden.
+
+### 7. [Info] Nieuwe domutils-adviezen in de build-tooling (react-scripts) – AANBEVELING (run 23-12-2026)
+- **Bestand:** `frontend/package.json` (`react-scripts 5.0.1`); er staat geen lockfile in de repo, dus afgeleid uit de afhankelijkheden van `react-scripts 5.0.1`. Dat is dezelfde keten als in GRK, Noxdock en KDH_Clara_NEW, waar `yarn audit` het bevestigt. De bestaande `resolutions` (o.a. `**/postcss-svgo/svgo: 2.8.4`) brengen `domutils` niet boven 2.x.
+- **Wat is het risico?** Op 22-12-2026, na de vorige run, verschenen vijf nieuwe adviezen voor `domutils` tot en met 4.0.2: GHSA-42h4-gpjh-8xhf en GHSA-67qx-9g9r-35qr (hoog) en GHSA-pvqx-4ghw-x6gp, GHSA-5pwf-qwq7-cwxj en GHSA-f3vc-4w2g-4762 (middel). Het gaat telkens om veel CPU-gebruik of een stack overflow bij het verwerken van extreem diep geneste of brede HTML/XML. `domutils` komt hier alleen binnen via de build-keten van `react-scripts` (`svgo` → `css-select` en `html-webpack-plugin` → `pretty-error` → `renderkid` → `css-select`). Die code draait alleen tijdens `yarn build`/`yarn start` op de eigen SVG-, CSS- en HTML-bestanden van het project en zit niet in de bundle die bezoekers krijgen.
+- **Hoe zou een aanvaller dit gebruiken (concept):** alleen door een kwaadaardig, extreem genest SVG- of HTML-bestand in het project of in een dependency te krijgen, zodat de build vastloopt of crasht. Geen risico voor bezoekers of voor de draaiende app.
+- **Fix (aanbeveling):** de fix zit pas in `domutils` 4.1.0, een major-sprong ten opzichte van de 1.x/2.x die `css-select` hier verwacht. Een geforceerde `resolutions`-regel kan de build breken, dus niet toegepast. Neem dit mee in de geplande overstap van CRA/`react-scripts` naar Vite (zie bevinding 6).
+
+### 8. [Laag] Nieuw axios-advies GHSA-6746-99mh-37fc (axios 1.20.0) – OPGELOST (run 24-12-2026)
+- **Bestand:** `frontend/package.json` (`"axios": "1.20.0"`).
+- **Wat is het risico?** Op 22-12-2026 verscheen een nieuw advies (ernst hoog volgens GitHub) voor axios 1.7.6 tot en met 1.20.0. Bij het opruimen van een `AbortSignal` in de fetch-adapter zoekt axios een methode `unsubscribe` op die via de prototype-keten van `Object` kan komen. Als een andere kwetsbaarheid `Object.prototype.unsubscribe` al vervuild heeft, kan dat een onopgevangen fout geven (in Node.js een crash van het proces). In deze frontend is de concrete blootstelling klein: axios draait in de browser (standaard via XHR, niet via fetch) en de code geeft nergens een `signal` of `adapter` mee (gecontroleerd met grep in `frontend/src`).
+- **Hoe zou een aanvaller dit gebruiken (concept):** alleen in combinatie met een apart prototype-pollution-lek in de pagina, en dan nog enkel om een scriptfout te veroorzaken. Geen toegang tot gegevens.
+- **Fix:** `axios` vastgezet op `1.22.0` (dezelfde versie die al in andere Koodh-repos draait; patch/minor-update, geen gedragswijziging). Na de fix meldt de audit geen axios-adviezen meer.
+
+## Build- en testresultaten (na de fix)
+- **Run 24-12-2026 (axios-fix):** frontend geïnstalleerd in een kopie (zonder de `@emergentbase`-devpakketten, die van een niet-bereikbaar domein komen), `CI=true craco build`: **Compiled successfully**. Geïnstalleerde axios-versie: 1.22.0. `yarn audit`: geen axios-meldingen meer.
+- `python -m py_compile backend/server.py`: OK. Importcontrole met FastAPI TestClient (zonder database): `/api/` → 200, CORS-preflight stuurt geen `Access-Control-Allow-Credentials` meer.
+- Er zijn geen unit-tests in de repo.
+- Frontend: geïnstalleerd in een kopie (zonder de twee `@emergentbase`-devpakketten, die van een niet-bereikbaar domein komen en alleen in de devserver gebruikt worden), `CI=true craco build`: **Compiled successfully**. Geïnstalleerde versies gecontroleerd: axios 1.20.0, react-router 7.18.7, follow-redirects 1.16.3.
+- npm audit (productie-dependencies, tijdelijk lockbestand): 161 → 56 meldingen (kritiek 5 → 1, hoog 24 → 9).
+- semgrep (lokale regels): 3 meldingen, allemaal vals alarm.
+
+## Wat nog bij jou ligt
+- Geen secrets om te roteren.
+- Overweeg de redirect als 301 op de server te zetten en de React-app en backend weg te halen (bevindingen 2, 3 en 6).
+- Als de pagina blijft: de Emergent- en PostHog-scripts uit de productie-`index.html` halen (bevinding 2).
+- Aanbeveling: nieuwe `domutils`-adviezen (bevinding 7) meenemen in een overstap naar Vite.
+
+---
+⚠️ Niet mergen of deployen zonder akkoord van Yannick.
