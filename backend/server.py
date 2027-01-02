@@ -71,7 +71,9 @@ app.include_router(api_router)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_credentials=True,
+    # No endpoint uses cookies or auth headers, so browsers never need to send credentials.
+    # With a '*' origin list Starlette would otherwise reflect any Origin together with credentials.
+    allow_credentials=False,
     allow_origins=os.environ.get('CORS_ORIGINS', '*').split(','),
     allow_methods=["*"],
     allow_headers=["*"],
